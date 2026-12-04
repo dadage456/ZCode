@@ -4,7 +4,7 @@ import type { PluginSandboxHandle, PluginSandboxRegisterInput } from "@zcode/sha
 import {
   BrowserWindow,
   clipboard,
-  ClipboardItem,
+  nativeImage,
   MessageChannelMain,
   app,
   dialog,
@@ -344,12 +344,14 @@ export function installPluginSandboxHost(input: {
     // 截图期间页面可能释放或换代；旧请求不得把错误页面的图像写入剪贴板。
     if (!isCurrent()) throw new Error("Sandbox capture is no longer available");
     const cropped = captured.crop(scaleCaptureRect(request, captured.getSize()));
-    // Electron 44 移除同步 writeImage；以 PNG 保留图像编码，等待原生写入后才确认复制成功。
-    await clipboard.write([
-      new ClipboardItem({
-        "image/png": new Blob([Uint8Array.from(cropped.toPNG())], { type: "image/png" }),
-      }),
-    ]);
+    // macOS 12 分支固定 Electron 43.8.13：writeImage 是同步 API，Electron 44 才移除并改为
+    // ClipboardItem 异步写。Windows 按 bitmap 重建以保留原始像素尺寸，macOS 直接传 NativeImage；
+    // 写入失败时错误同步抛给 IPC 调用方。升回 Electron 44 时恢复 PNG Blob / ClipboardItem 写法。
+    clipboard.writeImage(
+      process.platform === "win32"
+        ? nativeImage.createFromBitmap(cropped.toBitmap(), cropped.getSize())
+        : cropped,
+    );
   });
   ipcMain.handle(
     PlatformChannels.PluginSandboxDispose,

@@ -2,7 +2,6 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  nativeImage,
   ipcMain,
   protocol,
   session,
@@ -123,7 +122,7 @@ app
       .find((contents) => contents.getType() === "webview")!;
     assert.ok(guest);
     if (mode === "write") {
-      // 回归 Electron 44 的异步剪贴板：从受信 renderer 调用生产 IPC，再读回真实 PNG。
+      // 回归 Electron 43 的同步剪贴板：从受信 renderer 调用生产 IPC，再读回真实图像。
       const viewportSize = await guest.executeJavaScript(
         "({ width: innerWidth, height: innerHeight })",
       );
@@ -136,13 +135,10 @@ app
       await win.webContents.executeJavaScript(
         `window.harness.copyImage(${JSON.stringify(request)})`,
       );
-      const items = await clipboard.read();
-      const image = items.find((item) => item.types.includes("image/png"));
-      assert.ok(image, "clipboard must contain PNG after successful IPC");
-      const png = Buffer.from(await (await image.getType("image/png")).arrayBuffer());
-      assert.ok(png.length > 8);
+      const image = clipboard.readImage();
+      assert.ok(!image.isEmpty(), "clipboard must contain an image after successful IPC");
       const scale = await guest.executeJavaScript("devicePixelRatio");
-      assert.deepEqual(nativeImage.createFromBuffer(png).getSize(), {
+      assert.deepEqual(image.getSize(), {
         width: Math.round(64 * scale),
         height: Math.round(64 * scale),
       });
@@ -152,7 +148,7 @@ app
         ),
         /no longer available/,
       );
-      process.stdout.write("PASS E44-CLIP: native PNG round-trip and stale identity rejection\n");
+      process.stdout.write("PASS E43-CLIP: native image round-trip and stale identity rejection\n");
     }
     const frame = guest.mainFrame.frames.find((frame) => frame.url.includes("/instance/"))!;
     await frame.executeJavaScript("window.fixtureReady");

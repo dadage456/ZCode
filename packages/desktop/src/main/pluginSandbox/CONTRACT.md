@@ -30,7 +30,7 @@ Gen UI 的 CSS/inner kit 使用 Visualize 插件的同一份固定资源，构�
 
 Host preload enables state-preserving atomic moves only for explicitly marked sandbox webviews. The hook is installed before Electron registers its custom element; ordinary detach/disposal and unmarked webviews retain their original behavior. Main copy-image IPC validates sender owner, sandboxId/initId and bounded content/viewport geometry before and after native capture, crops using the actual image scale, and writes the native clipboard. It exposes neither arbitrary guest IDs nor image bytes to untrusted page code.
 
-Electron 44 图片复制以 PNG Blob / ClipboardItem 调用异步 clipboard.write。IPC 等待实际写入完成后才报告成功；原生写入错误仍向调用方传播。截图期间失效的实例不能继续写入，原有 owner/initId 与 guest 校验不变。
+图片复制以同步 clipboard.writeImage 写入 NativeImage（Windows 按 bitmap 重建以保留像素尺寸）；原生写入错误向调用方传播。截图期间失效的实例不能继续写入，原有 owner/initId 与 guest 校验不变。本分支（macos12）固定 Electron 43.8.13，剪贴板为同步 API；升回 Electron 44 时改为 PNG Blob / ClipboardItem 异步写，并在报告成功前等待写入完成。
 
 `contentKind: "extension"`（扩展视图）由 Window Host 签发凭证，appIdentity 按插件派生（同一插件的视图共享持久分区，不同插件隔离），没有会话：注册表只要求 pluginId，拒绝 sessionId、serverName 与原生权限声明。页面与 MCP App 一样注入 alias 兼容层。
 
