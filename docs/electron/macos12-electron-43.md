@@ -93,13 +93,15 @@ GitHub 没有 macOS 12 的 runner。CI 能证明的是安装包在 macOS 15 上�
 
 ## 与上游同步
 
-把 `main` 合并或变基进 `macos12` 时，预期冲突只在这些位置：`packages/desktop/package.json` 与根 `package.json`
-里的两个版本钉、`pnpm-lock.yaml`、`electron-builder.config.js` 的安装包下限、`macos-update-manifest.mjs`
-的 Darwin 下限、`host.ts` 与两个夹具的剪贴板写法，以及对应的测试断言。
+上游发新版后的同步操作按 [macos12-sync-runbook.md](macos12-sync-runbook.md) 执行，要点：变基到新 `main` 后，
+预期冲突只在这些位置——`packages/desktop/package.json` 与根 `package.json` 里的两个版本钉、`pnpm-lock.yaml`、
+`electron-builder.config.js` 的安装包下限、`macos-update-manifest.mjs` 的 Darwin 下限、`host.ts` 与两个夹具
+的剪贴板写法，以及对应的测试断言。
 
 处理顺序：
 
 1. 先保留上游的新代码，再逐处恢复 43 的写法。
-2. 在能运行 pnpm 的机器上用 `pnpm install` 重新生成 lockfile，不要手改。
-3. 如果上游改用 Electron 45 或更高，先查该版本 `BUILD.gn` 里的 `mac_deployment_target` 是否仍为 12.0，
-   再决定继续跟进还是停在当前基线。
+2. lockfile 用「计数断言的定向替换 + registry integrity」重做（本机没有 pnpm，无法重新生成），
+   由 CI 的 `pnpm install --frozen-lockfile` 兜底校验。
+3. 目标 Electron 恒为 43 系最新补丁；若上游大幅升级依赖，先按 runbook §1 确认 43.x 的
+   `BUILD.gn` 下限与 `electron-to-chromium` 映射，再决定继续跟进还是停在当前基线。
