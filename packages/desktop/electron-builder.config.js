@@ -972,7 +972,9 @@ export default {
     },
   ],
   mac: {
-    minimumSystemVersion: "13.0.0",
+    // macOS 12 分支固定 Electron 43.8.13，其 mac_deployment_target 为 12.0，安装包下限随之降到 12.0.0。
+    // 升回 Electron 44 时必须恢复为 "13.0.0"：44 起二进制要求 macOS 13，只放行下限会让旧系统装上无法启动的包。
+    minimumSystemVersion: "12.0.0",
     target: ["dmg", "zip"],
     category: "public.app-category.developer-tools",
     artifactName: buildDesktopArtifactName("mac"),

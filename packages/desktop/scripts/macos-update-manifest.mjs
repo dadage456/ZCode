@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { gte } from "semver";
 import { parseDocument } from "yaml";
 
-// electron-updater 比较 os.release()；macOS 13 对应 Darwin 22，不能填营销版本 13。
-const MINIMUM_DARWIN_VERSION = "22.0.0";
+// electron-updater 比较 os.release()；macOS 12 对应 Darwin 21，不能填营销版本 12。
+// 与 electron-builder.config.js 的 mac.minimumSystemVersion 跟随同一个 Electron 版本，升回 44 时两处一起恢复。
+const MINIMUM_DARWIN_VERSION = "21.0.0";
 
 export async function stampMacosUpdateManifests({ outputDir, platform }) {
   if (platform !== "mac") return;

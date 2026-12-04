@@ -137,7 +137,7 @@
   "pnpm": {
     "overrides": {
       "@electron/rebuild>node-abi": "4.37.0",
-      "electron-to-chromium": "1.5.452",
+      "electron-to-chromium": "1.5.494",
       "react": "19.2.7",
       "react-dom": "19.2.7"
     },

@@ -5,6 +5,8 @@
 将桌面 Electron 从 41.0.3 升级到精确版本 44.7.0。版本唯一来源为
 `packages/desktop/package.json`，开发、安装包、Windows Helper 和 CI 都读取该值。
 macOS 最低版本为 13.0；Windows/Linux 保留既有 x64/arm64 发布矩阵。
+本仓库的 `macos12` 分支为支持 macOS 12 改用 Electron 43.8.13，差异见
+[Electron 43 / macOS 12 规格](macos12-electron-43.md)；下文描述的是 Electron 44 的行为。
 不改变 Agent 协议、任务 schema、远端 Node、编译 target、浏览器承载方式或文件选择交互。
 不同时升级无兼容阻塞的 builder、updater、Playwright 或 WDIO。
 
