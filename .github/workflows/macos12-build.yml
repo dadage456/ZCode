@@ -97,6 +97,40 @@ jobs:
           clang --version | head -n 1
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Rebuild ssh2 crypto binding with macOS 12 deployment target
+        run: |
+          set -euo pipefail
+          # ssh2 1.17 的 GCM/ChaCha 加密只有原生绑定实现，纯 JS 没有回退；其 install.js 在
+          # macOS 上用 node-gyp 现编 sshcrypto.node，但 gypi 的部署目标默认值压过了环境变量，
+          # 在 Xcode 16 下产出 minos 13.5（高于 macOS 12）。这里显式用 -D 覆盖 gyp 变量重建，
+          # 并立即用 vtool 校验，不把问题拖到打包后的审计阶段。
+          CRYPTO_DIR="node_modules/ssh2/lib/protocol/crypto"
+          test -d "$CRYPTO_DIR"
+          if [ -x node_modules/.bin/node-gyp ]; then
+            GYP="node_modules/.bin/node-gyp"
+          elif command -v node-gyp >/dev/null 2>&1; then
+            GYP="node-gyp"
+          else
+            echo "::error::node-gyp 不可用（PATH 与 node_modules/.bin 都没有）"
+            exit 1
+          fi
+          (cd "$CRYPTO_DIR" && "$GYP" rebuild \
+            --target="$(node -p process.version)" \
+            --real_openssl_major="$(node -p 'process.versions.openssl.match(/^\d+/)[0]')" \
+            -- -Dmacosx_deployment_target=12.0)
+          node -e "
+            const { execFileSync } = require('node:child_process');
+            const out = execFileSync('vtool', ['-show-build', 'build/Release/sshcrypto.node'], {
+              cwd: '$CRYPTO_DIR', encoding: 'utf8',
+            });
+            const targets = [...out.matchAll(/^\s*minos\s+(\S+)/gm)].map((m) => m[1]);
+            const norm = (v) => v.split('.').map((n) => parseInt(n, 10) || 0).reduce((a, n, i) => a + n / 10 ** (i * 3), 0);
+            if (targets.length === 0 || Math.max(...targets.map(norm)) > 12) {
+              console.error('sshcrypto.node 部署目标仍高于 12.0:', targets);
+              process.exit(1);
+            }
+            console.log('sshcrypto.node minos:', targets.join(', '));
+          "
       - name: Verify pinned Electron toolchain
         run: |
           set -euo pipefail
