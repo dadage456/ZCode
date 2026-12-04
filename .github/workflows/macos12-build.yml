@@ -111,7 +111,18 @@ jobs:
           NODE_GYP_JS="$ROOT/node_modules/node-gyp/bin/node-gyp.js"
           test -f "$NODE_GYP_JS" || { echo "::error::找不到 node-gyp: $NODE_GYP_JS"; exit 1; }
           COMMON_GYPI="$HOME/Library/Caches/node-gyp/$(node -p process.versions.node)/include/node/common.gypi"
-          test -f "$COMMON_GYPI" || { echo "::error::找不到头文件缓存: $COMMON_GYPI"; exit 1; }
+          gyp_build() {
+            (cd "$CRYPTO_DIR" && node "$NODE_GYP_JS" rebuild \
+              --target="$(node -p process.version)" \
+              --real_openssl_major="$(node -p 'process.versions.openssl.match(/^\d+/)[0]')")
+          }
+          # pnpm 的 side-effects 缓存可能跳过安装脚本，导致头文件缓存不存在；
+          # 先用第一次 rebuild 把头文件下载进缓存，补丁后再 rebuild 一次真正编译。
+          if [ ! -f "$COMMON_GYPI" ]; then
+            echo "头文件缓存缺失，先跑一遍 rebuild 下载头文件"
+            gyp_build
+          fi
+          test -f "$COMMON_GYPI" || { echo "::error::头文件缓存仍缺失: $COMMON_GYPI"; exit 1; }
           if grep -q "'MACOSX_DEPLOYMENT_TARGET'" "$COMMON_GYPI"; then
             sed -i '' -E "s/'MACOSX_DEPLOYMENT_TARGET': '[0-9.]+'/'MACOSX_DEPLOYMENT_TARGET': '12.0'/g" "$COMMON_GYPI"
             echo "patched: $(grep -n "MACOSX_DEPLOYMENT_TARGET" "$COMMON_GYPI" | head -n 1)"
@@ -119,9 +130,7 @@ jobs:
             echo "::error::common.gypi 里没有 MACOSX_DEPLOYMENT_TARGET，无法补丁"
             exit 1
           fi
-          (cd "$CRYPTO_DIR" && node "$NODE_GYP_JS" rebuild \
-            --target="$(node -p process.version)" \
-            --real_openssl_major="$(node -p 'process.versions.openssl.match(/^\d+/)[0]')")
+          gyp_build
           node -e "
             const { execFileSync } = require('node:child_process');
             const out = execFileSync('vtool', ['-show-build', 'build/Release/sshcrypto.node'], {
