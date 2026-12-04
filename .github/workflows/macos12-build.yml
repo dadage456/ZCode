@@ -1,0 +1,340 @@
+# macos12 分支专用：用 Electron 43.8.13 产出未签名的 macOS x64 安装包。
+# 设计说明（docs/electron/macos12-electron-43.md）：
+# - tag 推送不打包。electron-builder 26 在 CI 上检测到 git tag 且未显式传 --publish 时，
+#   会按 onTag 向 publish 配置的占位地址 http://localhost:8081 上传并失败；因此 tag 只运行
+#   release 任务，复用同一提交在 macos12 分支上已经成功的产物。
+# - push 触发不设 paths-ignore：paths 过滤对 tag 推送的求值行为不明确，宁可文档提交也重跑，
+#   由 concurrency 取消被取代的旧运行。
+# - workflow_dispatch 只有当本文件存在于默认分支时才会出现在 UI 上；在那之前只能靠 push/tag 触发。
+# - 首次在 fork 上使用时，需要在仓库 Actions 页面手动启用工作流。
+name: macos12 build
+
+on:
+  push:
+    branches: [macos12]
+    tags: ["macos12-v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: macos12-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # 根 prepare = `husky && pnpm build:cua`；CI 不安装 git hook。
+  HUSKY: "0"
+  # 未设置时是测试后端 + Preview 身份 + _TEST 产物后缀；本工作流构建正式身份。
+  ZCODE_ENV: production
+  # 自动更新显式关闭（构建期可选能力，空字符串即关闭）；不做代码签名。
+  ZCODE_AUTO_UPDATE: ""
+  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+  # electron-rebuild 编译 node-pty 时的部署目标；包内其他二进制的下限由 floor audit 把关。
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+  # 允许部署目标高于 12.0.0 的 Mach-O（相对 .app 的路径，空格分隔）；审计发现超标二进制时在此登记。
+  MACOS12_FLOOR_ALLOWLIST: ""
+
+jobs:
+  checks:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # architecture:check 需要 HEAD 与 origin/main 的 merge-base。
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Engineering tests for the version pins and floors
+        run: >-
+          pnpm test:engineering
+          packages/desktop/test/electronBuilderSecurity.test.ts
+          packages/desktop/test/macosUpdateManifest.test.ts
+          packages/desktop/test/e2eElectronBinary.test.ts
+          packages/desktop/test/genUiPresentationClipboard.test.ts
+          packages/desktop/test/node-pty-rebuild.test.ts
+          packages/desktop/test/chromedriverPreflight.test.ts
+          packages/desktop/test/bundledNpmAssets.test.ts
+          packages/desktop/test/devElectronAppBundle.test.ts
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Architecture check against origin/main
+        run: pnpm architecture:check -- --changed --base origin/main
+      - name: Stale doc phrases
+        run: pnpm docs:stale-phrases:check
+
+  package:
+    if: github.ref_type == 'branch'
+    needs: checks
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.14.0
+          cache: pnpm
+      - name: Preflight
+        run: |
+          echo "--- disk ---"
+          df -h /
+          echo "--- toolchain ---"
+          xcode-select -p
+          swiftc --version 2>/dev/null | head -n 1 || echo "swiftc 不可用：macos-window-bounds 将跳过（浮窗 fail-open）"
+          python3 --version
+          make --version | head -n 1
+          clang --version | head -n 1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Verify pinned Electron toolchain
+        run: |
+          set -euo pipefail
+          test "$(node -p "require('./node_modules/electron/package.json').version")" = "43.8.13"
+          test "$(node -p "require('./node_modules/electron-to-chromium/package.json').version")" = "1.5.494"
+          node -e "const {electronToChromium}=require('electron-to-chromium');if(electronToChromium('43.8.13')!=='150.0.7871.250')process.exit(1)"
+          echo "pinned toolchain OK"
+      - name: Bundle (prepare → build → electron-builder → manifest stamp → asar verify → size audit)
+        run: pnpm bundle:desktop -- --os mac --arch x64
+      - name: Verify runtime identity and plist floors
+        run: |
+          set -euo pipefail
+          APP="$(ls -d packages/desktop/dist/mac/*.app | head -n 1)"
+          echo "app: $APP"
+          EXE="$APP/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$APP/Contents/Info.plist")"
+          test "$(plutil -extract LSMinimumSystemVersion raw -o - "$APP/Contents/Info.plist")" = "12.0.0"
+          echo "Electron Framework LSMinimumSystemVersion: $(plutil -extract LSMinimumSystemVersion raw -o - "$APP/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist")"
+          grep -n "minimumSystemVersion" packages/desktop/dist/latest-mac.yml
+          grep -q "minimumSystemVersion: 21.0.0" packages/desktop/dist/latest-mac.yml
+          ELECTRON_RUN_AS_NODE=1 "$EXE" -p 'JSON.stringify(process.versions)' | tee runtime-versions.json
+          node -e "
+            const assert = require('node:assert');
+            const v = JSON.parse(require('node:fs').readFileSync('runtime-versions.json', 'utf8'));
+            assert.equal(v.electron, '43.8.13');
+            assert.equal(v.node, '24.22.3');
+            console.log('chrome:', v.chrome, 'modules:', v.modules, 'v8:', v.v8);
+          "
+      - name: Audit macOS 12 deployment target of every Mach-O
+        run: |
+          set -euo pipefail
+          cat > /tmp/audit-macos12-floor.mjs <<'EOF'
+          import { execFileSync } from "node:child_process";
+          import { readdirSync, openSync, readSync, closeSync } from "node:fs";
+          import { join, relative } from "node:path";
+
+          const appDir = process.argv[2];
+          const floor = "12.0.0";
+          const allowlist = new Set(
+            (process.env.MACOS12_FLOOR_ALLOWLIST || "").split(/\s+/).filter(Boolean),
+          );
+          const norm = (v) => {
+            const p = String(v).trim().split(".").map((n) => parseInt(n, 10) || 0);
+            return (p[0] || 0) * 1000000 + (p[1] || 0) * 1000 + (p[2] || 0);
+          };
+          const machoMagic = new Set([
+            "cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe", "bebafeca",
+          ]);
+
+          function* walk(dir) {
+            for (const entry of readdirSync(dir, { withFileTypes: true })) {
+              const p = join(dir, entry.name);
+              if (entry.isDirectory()) yield* walk(p);
+              else if (entry.isFile()) yield p;
+            }
+          }
+
+          const failures = [];
+          let checked = 0;
+          for (const file of walk(appDir)) {
+            const head = Buffer.alloc(4);
+            const fd = openSync(file, "r");
+            try {
+              readSync(fd, head, 0, 4, 0);
+            } finally {
+              closeSync(fd);
+            }
+            if (!machoMagic.has(head.toString("hex"))) continue;
+            checked += 1;
+            const rel = relative(appDir, file);
+            let out;
+            try {
+              out = execFileSync("vtool", ["-show-build", file], {
+                encoding: "utf8",
+                maxBuffer: 16 * 1024 * 1024,
+              });
+            } catch {
+              failures.push(`${rel}: vtool failed`);
+              continue;
+            }
+            const lines = out.split("\n");
+            const targets = [];
+            for (let i = 0; i < lines.length; i += 1) {
+              const minos = lines[i].match(/^\s*minos\s+(\S+)/);
+              if (minos) {
+                targets.push(minos[1]);
+                continue;
+              }
+              if (/^\s*cmd LC_VERSION_MIN_MACOSX\s*$/.test(lines[i])) {
+                const version = (lines[i + 2] || "").match(/^\s*version\s+(\S+)/);
+                if (version) targets.push(version[1]);
+              }
+            }
+            if (targets.length === 0) {
+              failures.push(`${rel}: 未找到 minos / LC_VERSION_MIN_MACOSX`);
+              continue;
+            }
+            const max = targets.slice().sort((a, b) => norm(a) - norm(b)).pop();
+            const over = norm(max) > norm(floor);
+            const status = over ? (allowlist.has(rel) ? "ALLOW" : "FAIL") : "ok";
+            console.log(`${status.padEnd(5)} ${String(max).padEnd(14)} ${rel}`);
+            if (over && !allowlist.has(rel)) {
+              failures.push(`${rel}: deployment target ${max} 高于 ${floor}`);
+            }
+          }
+          console.log(`checked ${checked} Mach-O files`);
+          if (failures.length > 0) {
+            console.error(failures.join("\n"));
+            process.exit(1);
+          }
+          EOF
+          APP="$(ls -d packages/desktop/dist/mac/*.app | head -n 1)"
+          node /tmp/audit-macos12-floor.mjs "$APP" | tee macho-floor-audit.txt
+          {
+            echo "## macOS 12 floor audit"
+            echo '```'
+            cat macho-floor-audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZCode-macos12-x64-${{ github.sha }}
+          path: |
+            packages/desktop/dist/*.dmg
+            packages/desktop/dist/*.zip
+            packages/desktop/dist/*.blockmap
+            packages/desktop/dist/latest-mac.yml
+          if-no-files-found: error
+          retention-days: 14
+      - name: Startup smoke test
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          APP="$(ls -d packages/desktop/dist/mac/*.app | head -n 1)"
+          NAME="$(basename "$APP" .app)"
+          echo "launching $NAME"
+          open "$APP"
+          started=0
+          for i in $(seq 1 60); do
+            if pgrep -x "$NAME" >/dev/null 2>&1; then started=1; break; fi
+            sleep 1
+          done
+          if [ "$started" != "1" ]; then
+            echo "::error::应用主进程未在 60 秒内启动"
+            exit 1
+          fi
+          sleep 20
+          if ! pgrep -x "$NAME" >/dev/null 2>&1; then
+            echo "::error::主进程在预热期退出"
+            exit 1
+          fi
+          echo "--- processes ---"
+          pgrep -lf "$NAME" || true
+          osascript -e "tell application \"$NAME\" to quit" 2>/dev/null || true
+          sleep 3
+          pkill -x "$NAME" 2>/dev/null || true
+          echo "startup smoke passed"
+      - name: Native clipboard fixture (real Electron, best effort)
+        id: clipboard
+        continue-on-error: true
+        timeout-minutes: 15
+        run: node packages/desktop/scripts/mcp-apps-host-e2e.mjs --storage-only
+      - name: Third-party notices drift check (report only)
+        id: notices
+        continue-on-error: true
+        run: |
+          node scripts/licenses.mjs notices
+          if ! git diff --quiet -- THIRD-PARTY-NOTICES.md third-party/inventory.json; then
+            git diff -- THIRD-PARTY-NOTICES.md third-party/inventory.json > notices-drift.patch
+            echo "::notice::三方声明与 Electron 43.8.13 不一致，补丁已作为产物上传"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.notices.outcome == 'failure'
+        with:
+          name: notices-drift-${{ github.sha }}
+          path: notices-drift.patch
+          if-no-files-found: ignore
+      - name: Summarize best-effort steps
+        if: always()
+        run: |
+          {
+            echo "## Best-effort checks"
+            echo "- clipboard fixture: ${{ steps.clipboard.outcome }}"
+            echo "- third-party notices drift: ${{ steps.notices.outcome }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 仅 tag 触发：复用同一提交在 macos12 分支上成功的产物（见文件头部说明）。
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'macos12-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Find the branch package run for this commit
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run_id="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$GITHUB_SHA&status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(.path == ".github/workflows/macos12-build.yml" and .head_branch == "macos12") | .id' \
+            | head -n 1)"
+          if [ -z "$run_id" ]; then
+            echo "::error::提交 $GITHUB_SHA 在 macos12 分支上没有成功的 package 运行。先推送分支（或重跑其 package 任务）再打 tag。"
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+      - name: Download packaged artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.find.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --dir release-assets
+          find release-assets -type f
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          files=()
+          while IFS= read -r -d '' f; do
+            case "$f" in
+              *.dmg|*.zip|*.blockmap|*latest-mac.yml) files+=("$f") ;;
+            esac
+          done < <(find release-assets -type f -print0)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::运行 $RUN_ID 里没有可发布的安装包产物"
+            exit 1
+          fi
+          notes="未签名的 macOS 12+ (Intel) 构建包，Electron 43.8.13，自动更新已关闭。
+          首次打开前执行：\`xattr -dr com.apple.quarantine /Applications/ZCode.app\`"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+                 --title "$TAG — ZCode (macOS 12+, x64, unsigned)" --notes "$notes"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
+          echo "release ready: $TAG"
